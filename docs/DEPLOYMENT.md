@@ -19,6 +19,10 @@ Required in production:
 - `CLIENT_ALLOWED_ORIGINS` (comma-separated HTTPS origins)
 - `TRUST_PROXY_HOPS` (set behind proxy/load balancer)
 
+Rate limiting (optional, per IP per 15 minutes; `/health` and `/ready` are never limited):
+- `RATE_LIMIT_API_MAX` (default 1000, all `/api` routes)
+- `RATE_LIMIT_AUTH_MAX` (default 10, failed login/register/invitation attempts only)
+
 OAuth (if enabled):
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` (HTTPS)
 - `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `FACEBOOK_CALLBACK_URL` (HTTPS)
@@ -52,15 +56,20 @@ Update OAuth provider redirect URIs to production HTTPS callbacks:
 ## Seeding Staging
 ```bash
 cd backend
-NODE_ENV=staging node seed/demo.js
+NODE_ENV=staging SEED_PASSWORD='<Strong-Passw0rd>' node seed/demo.js
 ```
+The seed is idempotent (upserts on branch code, user email, vehicle registration
+number and booking idempotency key) and never deletes anything. It refuses to run
+when `NODE_ENV=production`. Demo accounts: `admin@demo.com`, `fleet@demo.com`,
+`client@demo.com`, all with `SEED_PASSWORD`.
 
 ## Deployment
 1. Install dependencies: `npm ci` (backend and frontend)
 2. Run checks: `npm run check` (backend), `npm run lint` (frontend)
 3. Run tests: `npm test` (both)
 4. Build frontend: `npm run build`
-5. Start backend: `NODE_ENV=production node server.js`
+5. Apply data migrations: `npm run migrate` (backend, see [Data migrations](#data-migrations))
+6. Start backend: `NODE_ENV=production node server.js`
 
 ## Health Checks
 - Liveness: `GET /health/live` - process alive
@@ -84,18 +93,26 @@ NODE_ENV=staging node seed/demo.js
 - Test restore procedures regularly
 - Document backup retention policy
 
-## Database index migration (bookings)
+## Data migrations
 
-The booking index `(customer, idempotencyKey)` was replaced by a partial unique index named `customer_idempotency_unique`. The old index blocked a customer from holding more than one booking without an idempotency key, so it must be removed on any database created before this change:
+Schema and data changes ship as migrations in `backend/migrations/` (`NNN-description.js`, applied in file-name order). Apply them with the new release's code, before routing traffic to it:
 
-```javascript
-// mongosh, on the production database, after deploying the new code
-db.bookings.getIndexes()                       // confirm customer_1_idempotencyKey_1 is listed
-db.bookings.dropIndex('customer_1_idempotencyKey_1')
-db.bookings.getIndexes()                       // confirm customer_idempotency_unique is listed
+```bash
+cd backend
+MONGO_URI='<production uri>' npm run migrate
 ```
 
-Drop the old index before routing traffic to the new version: while it exists, a customer's second key-less booking is refused. Mongoose creates the new index at startup.
+- Each applied migration is recorded in the `migrations` collection and never runs again; rerunning the command with nothing pending prints `No pending migration`.
+- A failed migration stops the run with exit code 1 and is not recorded: fix it and run the command again.
+- A lock in `migrations_lock` refuses a second concurrent run. If a run crashed and left it behind, remove it with `db.migrations_lock.deleteOne({ _id: 'lock' })`.
+- Migrations must be safe to rerun and must not require the new code to be live (old and new versions may serve traffic around the run).
+
+Current migrations:
+
+| File | Effect |
+| --- | --- |
+| `001-drop-legacy-booking-idempotency-index.js` | Drops the old bookings index `customer_1_idempotencyKey_1` if present. It refused a customer's second booking without an idempotency key; Mongoose creates its replacement `customer_idempotency_unique` at startup. |
+| `002-migrate-legacy-roles.js` | Maps legacy roles to the current model: `agent`, `fleet_manager` → `agency_manager`; `finance_manager`, `support`, `customer` → `user` (formerly `scripts/migrate-roles.js`). |
 
 ## Rollback
 1. Identify previous working version

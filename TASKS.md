@@ -15,111 +15,6 @@ Règle de périmètre : une tâche = un objectif. Tout problème découvert en c
 
 ## A. Fondations (logs, santé, dépendances, environnement)
 
-### T1 : Réparer le logger winston qui n'écrit plus rien
-- Catégorie : Qualité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `backend/utils/logger.js` — `redact()` reconstruit `info` via `Object.entries` et perd les symboles internes de winston (`Symbol(level)`, `Symbol(message)`) : aucun transport n'écrit (dernier log daté du 27/10). Modifier `redact` pour conserver les clés symboles (ou masquer en place) sans perdre le masquage des clés sensibles.
-- Critères d'acceptation :
-  - `logger.info('x')` écrit une ligne JSON dans le transport de test.
-  - Une métadonnée `{ password: 'p', nested: { token: 't' } }` est journalisée `[REDACTED]`.
-  - `logger.error` avec un `Error` conserve le message et la stack (hors production).
-- Vérification : nouveau test `backend/test/logger.test.js` (transport Stream en mémoire) ; `cd backend && npm test`.
-
-### T2 : Rendre la route `/ready` atteignable
-- Catégorie : Production
-- Priorité : P0
-- Dépend de : aucune
-- Description : `backend/app.js:57-58` monte `/ready` après `notFound`, `errorHandler` et `module.exports` → 404. Le déplacer avant `notFound`.
-- Critères d'acceptation :
-  - `GET /ready` renvoie 200 quand MongoDB est connecté, 503 sinon.
-  - `GET /health/ready` inchangé.
-- Vérification : test supertest dans `backend/test/health.test.js` (mock `mongoose.connection.readyState`) ; `npm test`.
-
-### T3 : Corriger les dépendances vulnérables du backend
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `npm audit` backend : `mongodb` (critique), `follow-redirects` (haute), `qs`, `semver` (modérées). Mettre à jour via `npm audit fix` (ou montée de version de mongoose/axios), sans changement de version majeure non testé. Fichiers : `backend/package.json`, `backend/package-lock.json`.
-- Critères d'acceptation :
-  - `npm audit --audit-level=high` sort en code 0.
-  - Tous les tests unitaires et d'intégration passent.
-- Vérification : `cd backend && npm audit --audit-level=high && npm test` + tests d'intégration.
-
-### T4 : Corriger les dépendances vulnérables du frontend
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `npm audit` frontend : `cross-spawn` (critique, outillage), `react-router` (haute), `follow-redirects` (haute), `i18next` (modérée, correctif = majeure 26). Appliquer `npm audit fix` ; évaluer la montée i18next 26 et la faire seulement si les tests passent, sinon la consigner comme nouvelle tâche.
-- Critères d'acceptation :
-  - `npm audit --audit-level=high` sort en code 0.
-  - Tests, lint et build verts.
-- Vérification : `cd frontend && npm audit --audit-level=high && npm test && npm run lint && npm run build`.
-
-### T5 : Exiger un replica set MongoDB au démarrage et supprimer le code mort
-- Catégorie : Production
-- Priorité : P0
-- Dépend de : aucune
-- Description : les réservations utilisent `session.withTransaction` (`backend/services/bookingService.js`) : sur un MongoDB standalone, toute réservation renvoie 500. Le bloc « fallback » après le `try` (l. 177-192) n'est jamais exécuté. Ajouter dans `backend/config/connect.js` une vérification `hello` (présence de `setName`) qui fait échouer le démarrage avec un message explicite, et supprimer le fallback.
-- Critères d'acceptation :
-  - Démarrage sur standalone : le processus s'arrête avec « MongoDB replica set required (transactions) ».
-  - Démarrage sur replica set : OK.
-  - Plus aucun code après le bloc `try/finally` de `createBookingAtomic`.
-- Vérification : test unitaire de la fonction de vérification (mock `db.admin().command`) ; tests d'intégration réservation verts.
-
-### T6 : Lancer les tests d'intégration en local en une commande
-- Catégorie : Qualité
-- Priorité : P0
-- Dépend de : aucune
-- Description : les 20 tests d'intégration ne tournent qu'en CI. Ajouter `backend/scripts/test-mongo.sh` (démarre/initialise un conteneur `mongo:7 --replSet rs0`, comme `ci.yml`) et le script npm `test:integration` qui l'utilise puis exécute `node --test` avec `MONGO_TEST_URI`. Documenter dans `backend/README.md`.
-- Critères d'acceptation :
-  - `npm run test:integration` exécute les 190 tests avec 0 ignoré.
-  - Le conteneur est réutilisé s'il existe déjà.
-- Vérification : `cd backend && npm run test:integration` → « skipped 0 ».
-
-### T7 : Durcir `validateEnv`
-- Catégorie : Production
-- Priorité : P1
-- Dépend de : aucune
-- Description : `backend/config/validateEnv.js` refuse `NODE_ENV=staging` (pourtant documenté), duplique les contrôles OAuth et `CLIENT_PRODUCTION_DOMAIN`, et n'exige pas `TRUST_PROXY_HOPS` en production (derrière un proxy, tous les clients partagent une IP). Accepter `staging` (mêmes exigences que production), exiger `TRUST_PROXY_HOPS` défini en production/staging, supprimer les doublons.
-- Critères d'acceptation :
-  - `NODE_ENV=staging` accepté avec les contrôles de production.
-  - Production sans `TRUST_PROXY_HOPS` → erreur explicite.
-  - Les tests existants de `validateEnv` passent.
-- Vérification : tests dans `backend/test/validateEnv.test.js` ; `npm test`.
-
-### T8 : Rendre le rate limiting utilisable en production
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : T7
-- Description : `backend/middlewares/rateLimiter.js` : 100 requêtes/15 min/IP sur tout `/api` (une session normale l'atteint) ; le limiteur d'authentification compte les connexions réussies (429 après 5 logins valides). Rendre les seuils configurables (`RATE_LIMIT_API_MAX`, `RATE_LIMIT_AUTH_MAX`, défauts 1000 et 10), activer `skipSuccessfulRequests` sur l'authentification, exclure `/health` et `/ready`.
-- Critères d'acceptation :
-  - 6 connexions réussies consécutives depuis la même IP → aucune 429.
-  - 11 échecs consécutifs → 429 sur le 11e.
-  - Les valeurs d'environnement sont prises en compte.
-- Vérification : tests supertest dans `backend/test/rateLimiter.test.js` ; `npm test`.
-
-### T9 : Sécuriser le script de seed
-- Catégorie : Production
-- Priorité : P0
-- Dépend de : aucune
-- Description : `backend/seed/demo.js` supprime tout utilisateur dont l'email contient « demo » ou « test » (ex. `contest@…`), échoue à la 2e exécution (`E11000 PAR01`) en laissant la base sans comptes, utilise un mot de passe non conforme (`demo1234`) et crée une réservation `active` dans le futur. Refuser l'exécution si `NODE_ENV=production`, rendre le script idempotent (upsert sur email/code/immatriculation), ne supprimer que les données qu'il a créées, mots de passe conformes lus depuis l'environnement (`SEED_PASSWORD`) et statuts cohérents avec les dates.
-- Critères d'acceptation :
-  - Deux exécutions successives réussissent et produisent le même nombre de documents.
-  - Un utilisateur `contest@example.com` existant n'est pas supprimé.
-  - `NODE_ENV=production node seed/demo.js` sort en erreur sans écrire.
-- Vérification : étendre `backend/test/integration/seed.integration.test.js` ; `npm run test:integration`.
-
-### T10 : Mettre en place un mécanisme de migrations de données
-- Catégorie : Production
-- Priorité : P1
-- Dépend de : T6
-- Description : les migrations sont des scripts ad hoc (`scripts/migrate-roles.js`) ou des commandes mongosh à la main (`docs/DEPLOYMENT.md`, index `customer_1_idempotencyKey_1`). Ajouter `backend/migrations/` + un runner (`npm run migrate`) qui exécute les fichiers dans l'ordre et enregistre ceux appliqués dans une collection `migrations`. Première migration : suppression de l'ancien index de réservation s'il existe ; seconde : reprise de `migrate-roles`.
-- Critères d'acceptation :
-  - `npm run migrate` applique les migrations en attente et est idempotent.
-  - L'ancien index est supprimé s'il est présent, sans erreur s'il est absent.
-- Vérification : test d'intégration `backend/test/integration/migrations.integration.test.js` ; `npm run test:integration`.
-
 ---
 
 ## B. Sécurité et autorisations
@@ -1048,3 +943,27 @@ Règle de périmètre : une tâche = un objectif. Tout problème découvert en c
 - Critères d'acceptation :
   - Un déploiement de staging suivi pas à pas réussit, retour arrière compris.
 - Vérification : exécution de la procédure sur l'environnement compose.
+
+---
+
+## Tâches ajoutées en cours d'exécution
+
+### T103 : Le gestionnaire d'erreurs plante sur une `ValidationError` sans détail
+- Catégorie : Qualité
+- Priorité : P1
+- Dépend de : aucune
+- Description : `backend/middlewares/errorHandler.js` fait `Object.values(err.errors)` dès que `err.name === 'ValidationError'`. L'erreur levée par le hook `pre('save')` de `models/booking.js` (transition invalide) n'a pas de champ `errors` : le gestionnaire lève alors `TypeError` et la réponse part dans le gestionnaire par défaut d'Express. Aujourd'hui, ce chemin est masqué parce que les contrôleurs vérifient la transition avant `save`. Correctif : lever une vraie `mongoose.Error.ValidationError` (ou une erreur opérationnelle 400) dans le hook, et rendre le gestionnaire robuste à `err.errors` absent. Découvert pendant T3.
+- Critères d'acceptation :
+  - Une erreur `{ name: 'ValidationError' }` sans `errors` produit une réponse 400 JSON standard.
+  - Un `save()` avec une transition invalide, propagé jusqu'à Express, renvoie 400 avec le message de transition.
+- Vérification : tests dans `backend/test/errorHandler.test.js` + cas d'intégration ; `npm test`.
+
+### T104 : Appliquer le comportement « production » à l'environnement staging
+- Catégorie : Sécurité
+- Priorité : P1
+- Dépend de : aucune
+- Description : `validateEnv` accepte `staging` avec les exigences de production (T7), mais le reste du code teste encore `NODE_ENV === 'production'` en dur. En staging : cookie d'état OAuth sans `Secure` et vérification de l'état OAuth non stricte (`controllers/authSocialController.js`), stack des erreurs journalisée (`middlewares/errorHandler.js`), logs fichiers et logger console de développement (`utils/logger.js`, `middlewares/httpLogger.js`). Remplacer ces tests par `isProductionLike()` (`config/environment.js`). Découvert pendant T7.
+- Critères d'acceptation :
+  - `grep -rn "NODE_ENV === 'production'\|NODE_ENV !== 'production'" backend --include=*.js --exclude-dir=node_modules --exclude-dir=test` ne renvoie plus aucun résultat.
+  - En staging : cookie `fleetly_oauth_state` avec `Secure`, callback OAuth sans `state` refusé, pas de stack dans les logs d'erreur.
+- Vérification : tests unitaires avec `NODE_ENV=staging` (`socialCallback.test.js`, logger, errorHandler) ; `npm test`.

@@ -3,13 +3,18 @@
   "version": "1.0.0",
   "description": "API for Fleetly vehicle rental and fleet operations",
   "main": "server.js",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "start": "node server.js",
     "backend": "nodemon server.js",
     "check": "node --check server.js && node --check app.js",
     "test": "node --test",
+    "test:integration": "bash scripts/test-mongo.sh node --test",
     "test:watch": "node --test --watch",
-    "seed": "node seed/demo.js"
+    "seed": "node seed/demo.js",
+    "migrate": "node scripts/migrate.js"
   },
   "author": "Mahmoud Saadaoui",
   "license": "ISC",
@@ -24,7 +29,7 @@
     "google-auth-library": "^11.1.0",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.4.1",
+    "mongoose": "^9.13.6",
     "morgan": "^1.10.1",
     "winston": "^3.19.0"
   },

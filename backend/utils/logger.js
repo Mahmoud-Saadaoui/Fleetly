@@ -3,26 +3,47 @@ const path = require('path');
 
 const SENSITIVE_KEYS = ['password', 'token', 'accessToken', 'refreshToken', 'authorization', 'cookie', 'secret', 'apiKey', 'creditCard', 'cvv'];
 
-const redact = (obj) => {
-  if (!obj || typeof obj !== 'object') return obj;
-  if (Array.isArray(obj)) return obj.map(redact);
+const SENSITIVE_KEYS_LOWER = SENSITIVE_KEYS.map((key) => key.toLowerCase());
+const isSensitiveKey = (key) => {
+  const lowerKey = key.toLowerCase();
+  return SENSITIVE_KEYS_LOWER.some((sensitive) => lowerKey.includes(sensitive));
+};
+
+/**
+ * Returns a redacted copy of a nested value. Errors keep their (non-enumerable)
+ * name/message/stack; circular references are replaced instead of recursing.
+ */
+const redact = (value, seen = new WeakSet()) => {
+  if (!value || typeof value !== 'object') return value;
+  if (value instanceof Date) return value;
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+
+  if (Array.isArray(value)) return value.map((item) => redact(item, seen));
+
   const redacted = {};
-  for (const [key, value] of Object.entries(obj)) {
-    const lowerKey = key.toLowerCase();
-    if (SENSITIVE_KEYS.some((sensitive) => lowerKey.includes(sensitive))) {
-      redacted[key] = '[REDACTED]';
-    } else if (typeof value === 'object' && value !== null) {
-      redacted[key] = redact(value);
-    } else {
-      redacted[key] = value;
-    }
+  if (value instanceof Error) {
+    redacted.name = value.name;
+    redacted.message = value.message;
+    if (value.stack) redacted.stack = value.stack;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    redacted[key] = isSensitiveKey(key) ? '[REDACTED]' : redact(nested, seen);
   }
   return redacted;
 };
 
+// Winston routes and serialises entries through Symbol keys (level, message,
+// splat) stored on `info` itself, so the entry must be redacted in place:
+// returning a rebuilt object drops those symbols and every transport then
+// silently discards the entry.
 const redactFormat = winston.format((info) => {
-  const redacted = redact(info);
-  return redacted;
+  const seen = new WeakSet([info]);
+  for (const key of Object.keys(info)) {
+    if (key === 'level' || key === 'message') continue;
+    info[key] = isSensitiveKey(key) ? '[REDACTED]' : redact(info[key], seen);
+  }
+  return info;
 });
 
 // Define log format

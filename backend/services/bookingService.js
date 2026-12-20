@@ -151,10 +151,8 @@ const createBookingAtomic = async ({
       }], { session });
       booking = created[0];
     });
-    if (booking) {
-      await booking.populate('vehicle');
-      return { booking, created: true };
-    }
+    await booking.populate('vehicle');
+    return { booking, created: true };
   } catch (error) {
     if (error.code === 11000) {
       if (idempotencyKey) {
@@ -166,30 +164,12 @@ const createBookingAtomic = async ({
       err.statusCode = 409;
       throw err;
     }
-    if (error.statusCode) throw error;
     throw error;
   } finally {
     if (session) {
       await session.endSession();
     }
   }
-
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-  const created = await Booking.create({
-    customer: customerId,
-    vehicle: vehicle._id,
-    pickupBranch,
-    returnBranch,
-    startAt: dates.startAt,
-    endAt: dates.endAt,
-    pricing: buildPricing(vehicle, dates.rentalDays),
-    idempotencyKey,
-    notes,
-    status: 'pending_payment',
-    paymentStatus: 'pending',
-    expiresAt
-  });
-  return { booking: await created.populate('vehicle'), created: true };
 };
 
 module.exports = { createBookingAtomic };

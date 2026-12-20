@@ -47,12 +47,11 @@ app.use('/api/branches', require('./routes/branchRoute'));
 app.use('/api/analytics', require('./routes/analyticsRoute'));
 app.use('/api/auth', require('./routes/authSocialRoute'));
 app.use('/health', require('./routes/healthRoute'));
+// Readiness alias used by load balancers / orchestrators (same check as /health/ready).
+app.use('/ready', require('./routes/readinessRoute'));
 
 const { notFound, errorHandler } = require('./middlewares/errorHandler');
 app.use(notFound);
 app.use(errorHandler);
 
 module.exports = app;
-
-// Separate readiness route as per T050
-app.use('/ready', require('./routes/readinessRoute'));

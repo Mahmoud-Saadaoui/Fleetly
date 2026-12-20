@@ -134,7 +134,7 @@ const updateVehicleStatus = asyncHandler(async (req, res) => {
   const vehicle = await Vehicle.findOneAndUpdate(
     filter,
     { status: req.body.status },
-    { new: true, runValidators: true }
+    { returnDocument: 'after', runValidators: true }
   );
   if (!vehicle) return notFoundResponse(res, 'Vehicle');
   return successResponse(res, vehicle, 'Vehicle status updated successfully');

@@ -48,7 +48,8 @@ BookingSchema.index({ customer: 1, status: 1, createdAt: -1 });
 BookingSchema.index({ vehicle: 1, status: 1, startAt: 1, endAt: 1 });
 // Partial (not sparse): a compound sparse index still indexes documents that
 // have `customer` but no `idempotencyKey`, so every key-less booking of the same
-// customer collided on (customer, null). See DEPLOYMENT.md for the index migration.
+// customer collided on (customer, null). The old index is dropped by
+// migrations/001-drop-legacy-booking-idempotency-index.js (npm run migrate).
 BookingSchema.index(
   { customer: 1, idempotencyKey: 1 },
   { unique: true, name: 'customer_idempotency_unique', partialFilterExpression: { idempotencyKey: { $type: 'string' } } }
@@ -59,16 +60,16 @@ BookingSchema.post('init', function () {
   this.$locals.originalStatus = this.status;
 });
 
-BookingSchema.pre('save', function (next) {
+// Mongoose 9 pre hooks receive no `next`: throwing rejects the save.
+BookingSchema.pre('save', function () {
   if (!this.isNew && this.isModified('status')) {
     const originalStatus = this.$locals.originalStatus;
     if (!originalStatus || !canTransition(originalStatus, this.status)) {
       const err = new Error(`Invalid booking status transition from ${originalStatus || 'unknown'} to ${this.status}`);
       err.name = 'ValidationError';
-      return next(err);
+      throw err;
     }
   }
-  next();
 });
 
 BookingSchema.post('save', function () {
