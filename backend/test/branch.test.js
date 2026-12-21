@@ -68,3 +68,92 @@ test('makeBranch - with contact info', () => {
   assert.equal(branch.phone, '+33 1 23 45 67 89');
   assert.equal(branch.email, 'paris@fleetly.com');
 });
+
+// ---------------------------------------------------------------------------
+// GET /api/branches?city=… : the city term is matched literally (T11)
+// ---------------------------------------------------------------------------
+
+const Branch = require('../models/branch');
+const { getBranches } = require('../controllers/branchController');
+
+const makeResponse = () => ({
+  statusCode: null,
+  body: null,
+  status(code) {
+    this.statusCode = code;
+    return this;
+  },
+  json(body) {
+    this.body = body;
+    return this;
+  }
+});
+
+// Runs getBranches against an in-memory list, applying the city regex the
+// controller builds the way MongoDB would.
+const listBranches = async (query, branches) => {
+  let filter;
+  let thrown;
+  const originalFind = Branch.find;
+  const originalCount = Branch.countDocuments;
+  const matching = () => branches.filter((branch) => {
+    const regex = filter['address.city'];
+    return !regex || regex.test(branch.address.city);
+  });
+  Branch.find = (received) => {
+    filter = received;
+    const chain = {
+      sort: () => chain,
+      skip: () => chain,
+      limit: () => chain,
+      lean: async () => matching()
+    };
+    return chain;
+  };
+  Branch.countDocuments = async () => matching().length;
+  const res = makeResponse();
+  try {
+    await getBranches({ query }, res, (err) => { thrown = err; });
+  } finally {
+    Branch.find = originalFind;
+    Branch.countDocuments = originalCount;
+  }
+  return { res, filter, thrown };
+};
+
+const cities = [
+  makeBranch({ _id: 'a', address: { city: 'Paris', country: 'FR' } }),
+  makeBranch({ _id: 'b', address: { city: 'Lyon', country: 'FR' } })
+];
+
+test('getBranches - city "(" is treated literally: 200 with an empty list', async () => {
+  const { res, filter, thrown } = await listBranches({ city: '(' }, cities);
+  assert.equal(thrown, undefined);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.data, []);
+  assert.equal(filter['address.city'].source, '\\(');
+});
+
+test('getBranches - partial, case-insensitive city "par" finds Paris', async () => {
+  const { res } = await listBranches({ city: 'par' }, cities);
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.data.map((b) => b.address.city), ['Paris']);
+});
+
+test('getBranches - regex metacharacters do not act as wildcards', async () => {
+  const { res } = await listBranches({ city: '.*' }, cities);
+  assert.deepEqual(res.body.data, []);
+});
+
+test('getBranches - city term is truncated to 60 characters', async () => {
+  const { filter } = await listBranches({ city: 'a'.repeat(500) }, cities);
+  assert.equal(filter['address.city'].source, 'a'.repeat(60));
+});
+
+test('getBranches - non-string or blank city applies no city filter', async () => {
+  for (const city of [['Paris', 'Lyon'], { $ne: 'x' }, '   ']) {
+    const { res, filter } = await listBranches({ city }, cities);
+    assert.equal(res.statusCode, 200);
+    assert.equal(filter['address.city'], undefined);
+  }
+});

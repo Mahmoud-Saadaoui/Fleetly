@@ -19,88 +19,6 @@ Règle de périmètre : une tâche = un objectif. Tout problème découvert en c
 
 ## B. Sécurité et autorisations
 
-### T11 : Échapper la recherche par ville des agences (injection regex / ReDoS)
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `backend/controllers/branchController.js:49` passe `req.query.city` brut à `new RegExp` (`?city=(` → 500). Utiliser `escapeRegex` et limiter à 60 caractères.
-- Critères d'acceptation :
-  - `GET /api/branches?city=(` → 200 avec liste vide.
-  - `GET /api/branches?city=par` trouve « Paris ».
-- Vérification : test dans `backend/test/branch.test.js` ; `npm test`.
-
-### T12 : Restreindre la création et la modification des agences
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : un `agency_manager` peut créer des agences et modifier n'importe laquelle (`backend/routes/branchRoute.js`, `branchController.updateBranch`). Création : admin seulement. Modification : admin, ou manager uniquement sur ses `branchIds`.
-- Critères d'acceptation :
-  - `POST /api/branches` par un manager → 403.
-  - `PATCH /api/branches/:idHorsPérimètre` par un manager → 403 ; sur sa propre agence → 200.
-  - Admin : inchangé.
-- Vérification : tests dans `backend/test/branchRoute.test.js` + cas dans `authorization.integration.test.js`.
-
-### T13 : Authentification optionnelle sur les routes publiques des agences
-- Catégorie : Fonctionnel
-- Priorité : P1
-- Dépend de : T12
-- Description : `getBranches` lit `req.currentUser` sur une route publique : `includeInactive=true` n'a jamais d'effet et la console admin ne voit jamais les agences désactivées. Ajouter un middleware `auth.optional` (renseigne `req.currentUser` si un token valide est présent, ne bloque jamais) et l'utiliser sur `GET /api/branches`.
-- Critères d'acceptation :
-  - Anonyme + `includeInactive=true` → agences inactives exclues.
-  - Admin + `includeInactive=true` → incluses ; manager → seulement ses agences inactives.
-  - Token invalide → traité comme anonyme (pas de 401).
-- Vérification : tests unitaires du middleware + `branchRoute.test.js`.
-
-### T14 : Restreindre l'accès d'un `agency_manager` aux utilisateurs
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `GET /api/admin/users` et `GET /api/admin/users/:id` renvoient tous les comptes (admins compris) à un manager (`backend/controllers/userAdminController.js`). Limiter le manager aux clients (`role: user`) ayant une réservation sur ses agences, ou aux utilisateurs rattachés à ses agences ; 404 pour les autres identifiants.
-- Critères d'acceptation :
-  - Manager : la liste ne contient aucun admin ni manager d'une autre agence.
-  - Manager : `GET /api/admin/users/:idAdmin` → 404.
-  - Admin : inchangé.
-- Vérification : tests dans `backend/test/userAdmin.test.js` + intégration.
-
-### T15 : Empêcher l'auto-rétrogradation et la perte du dernier admin
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `updateUser`/`deleteUser` permettent à un admin de se retirer le rôle ou de se désactiver, et rien n'empêche de supprimer le dernier admin actif. Par ailleurs, rétrograder un compte au flag hérité `isAdmin: true` est sans effet (le rôle reste « admin »). Interdire la modification de son propre rôle/statut, refuser toute opération qui laisserait 0 admin actif, et remettre `isAdmin` à `false` lors d'un changement de rôle.
-- Critères d'acceptation :
-  - `PATCH /api/admin/users/:monId` avec `role` ou `isActive` → 403.
-  - Désactiver/rétrograder le dernier admin actif → 409.
-  - Rétrograder un compte `isAdmin: true` → rôle effectif = nouveau rôle.
-- Vérification : tests dans `backend/test/userAdminRules.test.js` ; `npm test`.
-
-### T16 : Corriger la détection « soi-même » dans la liste des utilisateurs
-- Catégorie : Fonctionnel
-- Priorité : P1
-- Dépend de : T15
-- Description : `frontend/src/pages/admin/UsersList.jsx:59,82` compare `user._id === currentUser._id` alors que `/api/users/me` renvoie `id` : la protection de l'interface ne fonctionne jamais. Comparer avec `currentUser.id` et masquer les actions sur son propre compte.
-- Critères d'acceptation :
-  - Sa propre ligne n'affiche ni changement de rôle ni désactivation.
-- Vérification : nouveau test `UsersList.test.jsx` ; `cd frontend && npm test && npm run lint`.
-
-### T17 : Ne plus exposer les données internes des véhicules aux clients
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `/api/bookings/mine`, `/mine/:id` et la réponse de création font `populate('vehicle')` complet : coûts internes, immatriculation, VIN, `createdBy` envoyés au client (`backend/controllers/bookingController.js`, `backend/services/bookingService.js`). Restreindre à une projection publique commune (`make model category images seats transmission fuelType branch`).
-- Critères d'acceptation :
-  - Les réponses client ne contiennent ni `ownershipCostCentsPerDay`, ni `maintenanceCostCents`, ni `registrationNumber`, ni `vin`, ni `createdBy`.
-- Vérification : test unitaire + assertion dans `booking.integration.test.js`.
-
-### T18 : Redirection OAuth vers le domaine de production uniquement
-- Catégorie : Sécurité
-- Priorité : P0
-- Dépend de : aucune
-- Description : `resolveClientUrl` (`backend/controllers/authSocialController.js:73`) préfère `CLIENT_DEVELOPMENT_DOMAIN` : en production avec le `.env.example`, les utilisateurs sont renvoyés vers `localhost`. En production/staging, utiliser exclusivement `CLIENT_PRODUCTION_DOMAIN`.
-- Critères d'acceptation :
-  - `NODE_ENV=production` avec les deux variables définies → redirection vers le domaine de production.
-  - Développement : comportement actuel.
-- Vérification : test dans `backend/test/socialCallback.test.js`.
-
 ### T19 : Ne plus altérer noms et emails à l'inscription
 - Catégorie : Sécurité
 - Priorité : P1
@@ -967,3 +885,24 @@ Règle de périmètre : une tâche = un objectif. Tout problème découvert en c
   - `grep -rn "NODE_ENV === 'production'\|NODE_ENV !== 'production'" backend --include=*.js --exclude-dir=node_modules --exclude-dir=test` ne renvoie plus aucun résultat.
   - En staging : cookie `fleetly_oauth_state` avec `Secure`, callback OAuth sans `state` refusé, pas de stack dans les logs d'erreur.
 - Vérification : tests unitaires avec `NODE_ENV=staging` (`socialCallback.test.js`, logger, errorHandler) ; `npm test`.
+
+### T105 : Aligner la console des agences sur les droits de T12
+- Catégorie : Fonctionnel
+- Priorité : P1
+- Dépend de : aucune
+- Description : depuis T12, `POST /api/branches` est réservé à l'admin et un `agency_manager` ne peut modifier que ses `branchIds`. Or `frontend/src/pages/admin/BranchesList.jsx` affiche au manager le bouton « Nouvelle agence » (l. 73) et le lien d'édition sur toutes les agences (l. 112), et la route `branches/new` (`frontend/src/App.jsx:95`) lui est ouverte : il tombe sur un 403 à l'enregistrement. Masquer la création au manager (bouton + route) et n'afficher l'édition que pour ses agences. Découvert pendant T12.
+- Critères d'acceptation :
+  - Manager : pas de bouton « Nouvelle agence » ; `/admin/branches/new` redirige ou affiche « accès refusé ».
+  - Manager : icône d'édition visible uniquement sur les agences de ses `branchIds`.
+  - Admin : inchangé.
+- Vérification : tests `BranchesList.test.jsx` ; `cd frontend && npm test && npm run lint`.
+
+### T106 : Ne plus exposer les coûts internes sur les routes publiques des véhicules
+- Catégorie : Sécurité
+- Priorité : P0
+- Dépend de : aucune
+- Description : `GET /api/vehicles` et `GET /api/vehicles/:id` (`backend/controllers/vehicleController.js:43,81`) n'excluent que `vin` et `registrationNumber` : `ownershipCostCentsPerDay`, `maintenanceCostCents`, `createdBy` et `bookingVersion` sont envoyés aux visiteurs anonymes. Passer à une projection inclusive (base : `PUBLIC_VEHICLE_FIELDS` de `backend/utils/vehicleProjection.js`, plus les champs utiles au catalogue : `dailyRateCents currency status location mileage`). Retirer de `frontend/src/pages/public/VehicleDetailPage.jsx:387,392` l'immatriculation et le VIN, jamais reçus. Découvert pendant T17.
+- Critères d'acceptation :
+  - Les réponses publiques véhicules ne contiennent ni `ownershipCostCentsPerDay`, ni `maintenanceCostCents`, ni `createdBy`, ni `registrationNumber`, ni `vin`.
+  - Le catalogue et la fiche véhicule s'affichent comme avant (prix, statut, agence).
+- Vérification : tests `vehicleSearch.test.js` + intégration ; `cd frontend && npm test && npm run lint`.

@@ -9,9 +9,13 @@ const {
   notFoundResponse,
   badRequestResponse,
   conflictResponse,
+  forbiddenResponse,
   paginatedResponse
 } = require('../utils/apiResponse');
 const { parsePagination, getPaginationMeta } = require('../utils/pagination');
+const { escapeRegex } = require('../utils/search');
+
+const CITY_SEARCH_MAX_LENGTH = 60;
 
 /**
  * Create a new branch
@@ -44,12 +48,24 @@ const createBranch = asyncHandler(async (req, res) => {
 const getBranches = asyncHandler(async (req, res) => {
   const { page, limit, skip } = parsePagination(req.query);
 
-  // Optional filter by city
+  // Optional filter by city: matched literally (metacharacters escaped), case-insensitive
   const filter = {};
-  if (req.query.city) filter['address.city'] = new RegExp(req.query.city, 'i');
-  // Inactive branches are hidden unless a staff member explicitly asks for them
-  const isStaff = ['admin', 'agency_manager'].includes(req.currentUser?.role);
-  if (!(isStaff && req.query.includeInactive === 'true')) {
+  const city = typeof req.query.city === 'string'
+    ? req.query.city.trim().slice(0, CITY_SEARCH_MAX_LENGTH)
+    : '';
+  if (city) filter['address.city'] = new RegExp(escapeRegex(city), 'i');
+  // Inactive branches are hidden unless staff explicitly ask for them: an admin
+  // then sees every branch, a manager only the inactive branches it manages.
+  const role = req.currentUser?.role;
+  const includeInactive = req.query.includeInactive === 'true';
+  if (includeInactive && role === 'admin') {
+    // no isActive filter
+  } else if (includeInactive && role === 'agency_manager') {
+    filter.$or = [
+      { isActive: { $ne: false } },
+      { _id: { $in: req.currentUser.branchIds || [] } }
+    ];
+  } else {
     filter.isActive = { $ne: false };
   }
 
@@ -76,9 +92,20 @@ const getBranchById = asyncHandler(async (req, res) => {
 /**
  * Update a branch
  * PATCH /api/branches/:id
+ *
+ * Admins may update any branch; an agency_manager only the branches listed in
+ * its branchIds. The scope check runs before the lookup so a manager cannot
+ * probe which branch IDs exist.
  */
 const updateBranch = asyncHandler(async (req, res) => {
   const { name, code, address, phone, email } = req.body;
+
+  if (req.currentUser?.role !== 'admin') {
+    const branchIds = req.currentUser?.branchIds || [];
+    if (!branchIds.some((id) => String(id) === String(req.params.id))) {
+      return forbiddenResponse(res, 'Branch is outside your scope');
+    }
+  }
 
   const branch = await Branch.findById(req.params.id);
   if (!branch) {

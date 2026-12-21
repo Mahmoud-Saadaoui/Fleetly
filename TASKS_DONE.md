@@ -171,3 +171,105 @@ Format d'entrée :
   - `npm test` : 247 tests, 211 OK, 0 échec, 36 ignorés ; `npm run check` OK.
   - `npm run test:integration` : 247/247 OK, 0 ignoré.
   - Exécution réelle sans `MONGO_URI` : « Migration failed: MONGO_URI is not set », code de sortie 1.
+
+---
+
+### T11 : Échapper la recherche par ville des agences (injection regex / ReDoS)
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/controllers/branchController.js`, `backend/test/branch.test.js`
+- Résumé : `getBranches` passait `req.query.city` brut à `new RegExp` (`?city=(` → 500, `?city=.*` joker, motifs ReDoS possibles). Le terme est désormais pris seulement s'il s'agit d'une chaîne, nettoyé (`trim`), tronqué à 60 caractères et échappé avec `escapeRegex` (`utils/search.js`) avant de construire la regex insensible à la casse. Un tableau (`?city=a&city=b`), un objet ou une valeur vide n'appliquent aucun filtre de ville.
+- Vérification :
+  - `node --test test/branch.test.js` : 12/12 OK (5 nouveaux tests : `(` → 200 + liste vide, `par` trouve « Paris », `.*` ne matche rien, troncature à 60, valeurs non-chaîne ignorées). Sur l'ancien contrôleur, 4 des 5 nouveaux tests échouent.
+  - `cd backend && npm test` : 252 tests, 216 OK, 0 échec, 36 ignorés (intégration) ; `npm run check` OK.
+  - `npm run test:integration` : 252/252 OK, 0 ignoré.
+
+---
+
+### T12 : Restreindre la création et la modification des agences
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/routes/branchRoute.js`, `backend/controllers/branchController.js`, `backend/test/branchRoute.test.js`, `backend/test/integration/authorization.integration.test.js`
+- Résumé : `POST /api/branches` n'autorise plus que le rôle `admin` (y compris les comptes hérités `isAdmin: true`). `updateBranch` vérifie le périmètre avant toute lecture : un non-admin reçoit 403 si `:id` n'est pas dans ses `branchIds`, y compris pour un identifiant inexistant (pas de moyen de tester quelles agences existent). Admin : inchangé. Problème découvert : la console propose encore la création et l'édition de toutes les agences aux managers → T105.
+- Vérification :
+  - `node --test test/branchRoute.test.js` : 10/10 OK (7 nouveaux tests). Sur l'ancien code, 3 échouent (création par un manager, modification hors périmètre, identifiant inconnu).
+  - `cd backend && npm test` : 264 tests, 223 OK, 0 échec, 41 ignorés (intégration) ; `npm run check` OK.
+  - `npm run test:integration` : 264/264 OK, 0 ignoré (5 nouveaux cas dans `authorization.integration.test.js`).
+
+
+---
+
+### T13 : Authentification optionnelle sur les routes publiques des agences
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/middlewares/auth.js`, `backend/middlewares/role.js`, `backend/routes/branchRoute.js`, `backend/controllers/branchController.js`, `backend/test/authOptional.test.js` (nouveau), `backend/test/branchRoute.test.js`, `backend/test/branchRules.test.js`, `backend/test/integration/authorization.integration.test.js`
+- Résumé :
+  - Nouveau middleware `auth.optional` : si un `Bearer` valide d'un compte actif est présent, renseigne `req.userId` et `req.currentUser` (même forme que `authorize`, rôle effectif compris) ; sinon (pas d'en-tête, schéma ou token invalide, token expiré, `sub` non ObjectId, compte désactivé ou supprimé, erreur base) la requête continue en anonyme. Il ne répond jamais 401.
+  - Le calcul du rôle effectif (`isAdmin` hérité → `admin`) est extrait dans `effectiveRole` (`middlewares/role.js`) et partagé par `authorize` et `auth.optional`.
+  - `GET /api/branches` utilise `auth.optional` (la route reste publique ; `GET /api/branches/:id` inchangé).
+  - `getBranches` avec `includeInactive=true` : admin → toutes les agences ; manager → agences actives + ses agences inactives (`$or` sur `branchIds`) ; client ou anonyme → agences actives seulement.
+- Vérification :
+  - `node --test test/authOptional.test.js test/branchRoute.test.js test/branchRules.test.js` : 22/22 OK (6 tests du middleware, 3 nouveaux tests de filtre, test de route mis à jour). Sans `auth.optional` sur la route, le test de route échoue.
+  - `cd backend && npm test` : 278 tests, 232 OK, 0 échec, 46 ignorés (intégration) ; `npm run check` OK.
+  - `npm run test:integration` : 278/278 OK, 0 ignoré (5 nouveaux cas : anonyme, token invalide, admin, manager, admin désactivé).
+
+---
+
+### T14 : Restreindre l'accès d'un `agency_manager` aux utilisateurs
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/controllers/userAdminController.js`, `backend/test/userAdmin.test.js`, `backend/test/integration/authorization.integration.test.js`
+- Résumé : nouveau `userScopeFor(currentUser)` dans le contrôleur. Admin : aucune restriction (inchangé). Manager : ne voit que (a) les clients (`role: user`) ayant une réservation dont l'agence de départ ou de retour est l'une de ses agences (`Booking.distinct('customer', …)`), et (b) les comptes non admin rattachés à l'une de ses agences (lui-même et ses collègues) ; les comptes `isAdmin: true` hérités sont toujours exclus. Un manager sans agence ne voit personne. `listUsers` combine ce périmètre avec les filtres de la requête par `$and` (un filtre `role=admin` ne contourne rien) et le total paginé utilise la même requête. `getUserById` cherche par `_id` + périmètre : un compte hors périmètre répond 404, comme un identifiant inconnu.
+- Vérification :
+  - `node --test test/userAdmin.test.js` : 18/18 OK (6 nouveaux tests). Sur l'ancien contrôleur, 4 échouent.
+  - `cd backend && npm test` : 289 tests, 238 OK, 0 échec, 51 ignorés (intégration) ; `npm run check` OK.
+  - `npm run test:integration` : 289/289 OK, 0 ignoré (5 nouveaux cas : liste du manager = lui-même + collègue + son client ; `?role=admin` → liste vide ; 404 pour admin, admin hérité, manager d'une autre agence, client d'une autre agence, client sans réservation ; 200 pour son client et son collègue ; admin voit les 8 comptes). Sur l'ancien contrôleur, 3 de ces cas échouent.
+
+---
+
+### T15 : Empêcher l'auto-rétrogradation et la perte du dernier admin
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/controllers/userAdminController.js`, `backend/test/userAdminRules.test.js`, `backend/test/integration/authorization.integration.test.js`, `backend/test/integration/support.js`
+- Résumé :
+  - `PATCH /api/admin/users/:id` sur son propre compte avec `role` ou `isActive` → 403 (les agences restent modifiables) ; `DELETE /api/admin/users/:id` sur son propre compte → 403.
+  - Une opération qui retire un admin actif (rétrogradation, désactivation, suppression ; comptes `isAdmin: true` hérités compris) n'est faite que s'il reste un autre admin actif (`isActive` absent compté comme actif) ; sinon 409. Le nombre d'admins actifs est revérifié après l'écriture : si deux admins se rétrogradent simultanément et qu'il n'en reste aucun, la modification est annulée (`updateOne` avec l'état précédent) et la requête répond 409.
+  - Tout changement de rôle remet `isAdmin` à `false` : le rôle effectif devient le nouveau rôle.
+  - `api.delete` ajouté au support des tests d'intégration.
+- Vérification :
+  - `node --test test/userAdminRules.test.js` : 19/19 OK (13 nouveaux tests). Sur l'ancien contrôleur, 11 échouent.
+  - `cd backend && npm test` : 306 tests, 251 OK, 0 échec, 55 ignorés (intégration) ; `npm run check` OK.
+  - Intégration (`MONGO_TEST_URI` sur le replica set de test) : 306/306 OK, 0 ignoré (4 nouveaux cas : 403 sur soi-même, rétrogradation d'un autre admin, rétrogradation effective d'un compte `isAdmin` hérité, deux admins qui se rétrogradent simultanément → au moins un admin actif reste). Sans la revérification après écriture, ce dernier cas échoue dès le premier tour.
+  - Note : le 409 n'est pas atteignable séquentiellement via l'API (l'acteur est un admin actif et ne peut pas se modifier) ; il est couvert en test unitaire et protège contre les accès concurrents.
+
+---
+
+### T16 : Corriger la détection « soi-même » dans la liste des utilisateurs
+- Date : 2026-12-21
+- Fichiers modifiés : `frontend/src/pages/admin/UsersList.jsx`, `frontend/src/pages/admin/UsersList.test.jsx` (nouveau), `frontend/src/locales/fr.json`, `frontend/src/locales/en.json`, `frontend/src/locales/ar.json`
+- Résumé : nouveau `isSelf(user)` qui compare `user._id` à `currentUser.id` (forme renvoyée par `/api/users/me`, la connexion et l'inscription), au lieu de `currentUser._id` toujours indéfini. Sur sa propre ligne, les boutons « Modifier » (changement de rôle) et « Supprimer » (désactivation) ne sont plus affichés et sont remplacés par la mention « Votre compte » (clé `admin.users.ownAccount`, fr/en/ar). Les gardes de `openEdit` et `handleDelete` utilisent aussi `isSelf`.
+- Vérification :
+  - `npx vitest run src/pages/admin/UsersList.test.jsx` : 2/2 OK (propre ligne sans actions ; autres lignes avec actions). Sur l'ancien composant, le premier test échoue.
+  - `cd frontend && npm test` : 81/81 OK ; `npm run lint` OK ; `npm run build` OK.
+
+---
+
+### T17 : Ne plus exposer les données internes des véhicules aux clients
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/utils/vehicleProjection.js` (nouveau), `backend/controllers/bookingController.js`, `backend/services/bookingService.js`, `backend/test/bookingVehicleProjection.test.js` (nouveau), `backend/test/integration/booking.integration.test.js`, `frontend/src/pages/user/BookingsPage.jsx`, `frontend/src/pages/user/BookingDetailPage.jsx`, `frontend/src/pages/user/BookingDetailPage.test.jsx`
+- Résumé :
+  - Nouvelle projection publique commune `PUBLIC_VEHICLE_FIELDS` (`make model category images seats transmission fuelType branch`) et `publicVehiclePopulate()` (nouvel objet d'options à chaque requête) dans `utils/vehicleProjection.js`.
+  - Elle remplace `populate('vehicle')` complet dans `GET /api/bookings/mine`, `GET /api/bookings/mine/:id` et les trois chemins de la création (`createBookingAtomic` : réservation créée, rejeu idempotent, rejeu après conflit de clé unique). Coûts internes, immatriculation, VIN, `createdBy`, kilométrage et statut ne sont plus envoyés au client.
+  - Frontend : « Mes réservations » et le détail d'une réservation n'affichent plus l'immatriculation (ligne qui serait restée vide).
+  - Problème découvert : les routes publiques `GET /api/vehicles` et `/:id` exposent encore les coûts et `createdBy` → T106.
+- Vérification :
+  - `node --test test/bookingVehicleProjection.test.js` : 8/8 OK. Sur l'ancien code, les 5 tests de comportement (liste, détail, création, rejeu idempotent, rejeu après conflit) échouent.
+  - `cd backend && npm test` : 315 tests, 259 OK, 0 échec, 56 ignorés (intégration) ; `npm run check` OK.
+  - `npm run test:integration` : 315/315 OK, 0 ignoré. Nouveau cas dans `booking.integration.test.js` : véhicule avec VIN, coûts et `createdBy` renseignés ; création, rejeu idempotent, liste et détail ne contiennent aucun des 5 champs interdits et contiennent bien les champs publics. Sur l'ancien code, ce cas échoue (« creation: ownershipCostCentsPerDay must not be exposed »).
+  - `cd frontend && npm test` : 81/81 OK ; `npm run lint` OK ; `npm run build` OK.
+
+---
+
+### T18 : Redirection OAuth vers le domaine de production uniquement
+- Date : 2026-12-21
+- Fichiers modifiés : `backend/controllers/authSocialController.js`, `backend/test/socialCallback.test.js`
+- Résumé : en production et en staging (`isProductionLike()`), `resolveClientUrl` utilise uniquement `CLIENT_PRODUCTION_DOMAIN` (barre finale retirée) ; `CLIENT_URL` et `CLIENT_DEVELOPMENT_DOMAIN` sont ignorés. Si la variable manque malgré `validateEnv`, la requête échoue (erreur transmise à `errorHandler`) au lieu de rediriger vers `localhost`. En développement et en test, l'ordre actuel est conservé (`CLIENT_URL`, domaine de développement, domaine de production, puis `http://localhost:5173`). Le cas staging restant (état OAuth et cookie `Secure` toujours liés à `NODE_ENV === 'production'`) est déjà couvert par T104.
+- Vérification :
+  - `node --test test/socialCallback.test.js` : 13/13 OK, dont 6 nouveaux tests de redirection (production avec les deux domaines, production avec `CLIENT_URL`, staging, production sans domaine de production, développement, développement sans configuration). Sur l'ancien contrôleur, les 4 tests production/staging échouent.
+  - `cd backend && npm test` : 321 tests, 265 OK, 0 échec, 56 ignorés (intégration) ; `npm run check` OK.
+  - `npm run test:integration` : 321/321 OK, 0 ignoré.

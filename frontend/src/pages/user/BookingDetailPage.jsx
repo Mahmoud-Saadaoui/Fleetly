@@ -106,7 +106,6 @@ const BookingDetailPage = () => {
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
             <div>
               <h2 className="text-xl font-semibold">{booking.vehicle?.make} {booking.vehicle?.model}</h2>
-              <p className="text-sm text-gray-400">{booking.vehicle?.registrationNumber}</p>
             </div>
             <span className={`self-start px-3 py-1 rounded-full text-xs font-semibold ${STATUS_COLORS[booking.status] || ""}`}>
               {statusLabel(booking.status)}

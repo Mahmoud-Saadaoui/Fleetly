@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const User = require('../models/user');
 const jwtHelpers = require('../utils/jwtHelpers');
 const { asyncHandler } = require('../middlewares/asyncHandler');
+const { isProductionLike } = require('../config/environment');
 const { successResponse, unauthorizedResponse } = require('../utils/apiResponse');
 const { getGoogleAuthUrl, getGoogleProfile } = require('../services/googleAuth');
 const { getFacebookAuthUrl, getFacebookProfile } = require('../services/facebookAuth');
@@ -68,9 +69,20 @@ const exchangeSocialCode = asyncHandler(async (req, res) => {
 
 /**
  * Resolves the frontend base URL used to redirect the browser back after OAuth.
- * Falls back to the development domain and finally to localhost.
+ * Production and staging use CLIENT_PRODUCTION_DOMAIN only (validateEnv
+ * requires it), so a leftover development domain can never send users to
+ * localhost. Other environments fall back to the development domain and
+ * finally to localhost.
  */
 const resolveClientUrl = () => {
+  if (isProductionLike()) {
+    const productionDomain = (process.env.CLIENT_PRODUCTION_DOMAIN || '').trim();
+    if (!productionDomain) {
+      throw new Error('CLIENT_PRODUCTION_DOMAIN is required in production');
+    }
+    return productionDomain.replace(/\/+$/, '');
+  }
+
   const candidate = [
     process.env.CLIENT_URL,
     process.env.CLIENT_DEVELOPMENT_DOMAIN,

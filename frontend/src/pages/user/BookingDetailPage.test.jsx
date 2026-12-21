@@ -19,7 +19,7 @@ const bookingWith = (overrides = {}) => ({
   status: 'confirmed',
   startAt: new Date(Date.now() + 5 * DAY_MS).toISOString(),
   endAt: new Date(Date.now() + 7 * DAY_MS).toISOString(),
-  vehicle: { make: 'Tesla', model: 'Model 3', year: 2024, registrationNumber: 'AB-123-CD' },
+  vehicle: { make: 'Tesla', model: 'Model 3', year: 2024 },
   pricing: { rentalDays: 2, totalCents: 25000, currency: 'EUR' },
   ...overrides,
 });

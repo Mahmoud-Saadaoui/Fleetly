@@ -387,7 +387,8 @@
       "userDeleted": "Utilisateur supprimé",
       "noUsers": "Aucun utilisateur trouvé",
       "cannotDeleteSelf": "Impossible de se supprimer soi-même",
-      "cannotChangeOwnRole": "Impossible de modifier son propre rôle"
+      "cannotChangeOwnRole": "Impossible de modifier son propre rôle",
+      "ownAccount": "Votre compte"
     },
     "calendar": {
       "title": "Calendrier des réservations",

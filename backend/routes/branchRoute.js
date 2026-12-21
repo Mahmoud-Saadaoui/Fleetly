@@ -14,19 +14,22 @@ const {
 
 // Public routes: the vehicle catalogue and detail pages list agencies and let
 // anonymous visitors filter/select them, so no authentication is required here.
-router.get('/', getBranches);
+// The list reads an optional token so staff can ask for inactive branches.
+router.get('/', auth.optional, getBranches);
 router.get('/:id', getBranchById);
 
-// Admin/agency_manager routes
+// Create: admin only
 router.post(
   '/',
   auth.check,
-  authorize('admin', 'agency_manager'),
+  authorize('admin'),
   branchRules.create,
   validate,
   createBranch
 );
 
+// Update: admin, or an agency_manager on one of its own branches (checked in
+// the controller against req.currentUser.branchIds)
 router.patch(
   '/:id',
   auth.check,

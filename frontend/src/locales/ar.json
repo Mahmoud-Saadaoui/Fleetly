@@ -387,7 +387,8 @@
       "userDeleted": "تم حذف المستخدم",
       "noUsers": "لا يوجد مستخدمون",
       "cannotDeleteSelf": "لا يمكن حذف حسابك الخاص",
-      "cannotChangeOwnRole": "لا يمكن تغيير دورك الخاص"
+      "cannotChangeOwnRole": "لا يمكن تغيير دورك الخاص",
+      "ownAccount": "حسابك"
     },
     "calendar": {
       "title": "تقويم الحجوزات",

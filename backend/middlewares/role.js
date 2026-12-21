@@ -2,13 +2,15 @@ const User = require('../models/user');
 const logger = require('../utils/logger');
 const { forbiddenResponse } = require('../utils/apiResponse');
 
+// isAdmin is kept during migration so existing administrators are not locked out.
+const effectiveRole = (user) => (user.isAdmin ? 'admin' : (user.role || 'user'));
+
 const authorize = (...allowedRoles) => async (req, res, next) => {
   try {
     const user = await User.findById(req.userId).select('_id role isAdmin branchIds').lean();
     if (!user) return forbiddenResponse(res, 'User not found');
 
-    // isAdmin is kept during migration so existing administrators are not locked out.
-    const role = user.isAdmin ? 'admin' : (user.role || 'user');
+    const role = effectiveRole(user);
     req.currentUser = { ...user, role };
 
     if (!allowedRoles.includes(role)) {
@@ -21,4 +23,4 @@ const authorize = (...allowedRoles) => async (req, res, next) => {
   }
 };
 
-module.exports = { authorize };
+module.exports = { authorize, effectiveRole };

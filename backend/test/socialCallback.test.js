@@ -117,3 +117,74 @@ test('social login: a missing authorization code is refused before any lookup', 
   assert.equal(params.get('error'), 'Authorization code missing');
   assert.equal(looked, false);
 });
+
+// --- Redirect target (T18) ---
+
+const CLIENT_ENV_KEYS = ['NODE_ENV', 'CLIENT_URL', 'CLIENT_DEVELOPMENT_DOMAIN', 'CLIENT_PRODUCTION_DOMAIN'];
+
+const withClientEnv = async (values, fn) => {
+  const saved = Object.fromEntries(CLIENT_ENV_KEYS.map((key) => [key, process.env[key]]));
+  CLIENT_ENV_KEYS.forEach((key) => {
+    if (values[key] === undefined) delete process.env[key];
+    else process.env[key] = values[key];
+  });
+  try {
+    return await fn();
+  } finally {
+    CLIENT_ENV_KEYS.forEach((key) => {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    });
+  }
+};
+
+// A provider-side error redirects immediately, so only the target URL is exercised.
+const redirectTarget = async () => {
+  const res = makeResponse();
+  await handleSocialCallback('google')({ query: { error: 'access_denied' } }, res, () => {});
+  const url = new URL(res.redirectedTo);
+  return `${url.origin}${url.pathname}`;
+};
+
+const BOTH_DOMAINS = {
+  CLIENT_DEVELOPMENT_DOMAIN: 'http://localhost:5173',
+  CLIENT_PRODUCTION_DOMAIN: 'https://app.fleetly.example/'
+};
+
+test('social redirect: production uses the production domain even when the development one is set', async () => {
+  const target = await withClientEnv({ NODE_ENV: 'production', ...BOTH_DOMAINS }, redirectTarget);
+  assert.equal(target, 'https://app.fleetly.example/auth/callback');
+});
+
+test('social redirect: production ignores CLIENT_URL', async () => {
+  const target = await withClientEnv(
+    { NODE_ENV: 'production', CLIENT_URL: 'http://localhost:3000', ...BOTH_DOMAINS },
+    redirectTarget
+  );
+  assert.equal(target, 'https://app.fleetly.example/auth/callback');
+});
+
+test('social redirect: staging uses the production domain', async () => {
+  const target = await withClientEnv({ NODE_ENV: 'staging', ...BOTH_DOMAINS }, redirectTarget);
+  assert.equal(target, 'https://app.fleetly.example/auth/callback');
+});
+
+test('social redirect: production without a production domain fails instead of falling back to localhost', async () => {
+  await withClientEnv({ NODE_ENV: 'production', CLIENT_DEVELOPMENT_DOMAIN: 'http://localhost:5173' }, async () => {
+    const res = makeResponse();
+    let forwarded;
+    await handleSocialCallback('google')({ query: { error: 'access_denied' } }, res, (err) => { forwarded = err; });
+    assert.equal(res.redirectedTo, null);
+    assert.match(forwarded.message, /CLIENT_PRODUCTION_DOMAIN/);
+  });
+});
+
+test('social redirect: development keeps preferring the development domain', async () => {
+  const target = await withClientEnv({ NODE_ENV: 'development', ...BOTH_DOMAINS }, redirectTarget);
+  assert.equal(target, 'http://localhost:5173/auth/callback');
+});
+
+test('social redirect: development falls back to localhost when nothing is configured', async () => {
+  const target = await withClientEnv({ NODE_ENV: 'development' }, redirectTarget);
+  assert.equal(target, 'http://localhost:5173/auth/callback');
+});

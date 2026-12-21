@@ -131,3 +131,47 @@ test('booking: the client bookings list can be filtered by status', opts, async 
   assert.equal(res.body.data.length, 1);
   assert.equal(res.body.data[0].status, 'confirmed');
 });
+
+test('booking: client responses never expose internal vehicle data', opts, async () => {
+  const branch = await createBranch();
+  const admin = await createUser({ role: 'admin' });
+  const vehicle = await createVehicle(branch, {
+    vin: '1HGCM82633A004352',
+    ownershipCostCentsPerDay: 1234,
+    maintenanceCostCents: 5678,
+    createdBy: admin._id,
+    images: ['https://example.com/car.jpg'],
+  });
+  const user = await createUser();
+  const internal = ['ownershipCostCentsPerDay', 'maintenanceCostCents', 'registrationNumber', 'vin', 'createdBy'];
+  const assertPublicVehicle = (v, where) => {
+    assert.ok(v && typeof v === 'object', `${where}: vehicle is populated`);
+    internal.forEach((field) => assert.ok(!(field in v), `${where}: ${field} must not be exposed`));
+    assert.equal(v.make, 'Tesla');
+    assert.equal(v.model, 'Model 3');
+    assert.equal(v.category, 'Électrique');
+    assert.deepEqual(v.images, ['https://example.com/car.jpg']);
+    assert.equal(v.seats, 5);
+    assert.equal(v.transmission, 'Automatique');
+    assert.equal(v.fuelType, 'Électrique');
+    assert.equal(String(v.branch), String(branch._id));
+  };
+
+  const body = { ...bookingBody(vehicle, branch, 2, 5), idempotencyKey: 'projection-check' };
+  const created = await api.post('/api/bookings').set('Authorization', bearer(user)).send(body);
+  assert.equal(created.status, 201);
+  assertPublicVehicle(created.body.data.vehicle, 'creation');
+
+  const replay = await api.post('/api/bookings').set('Authorization', bearer(user)).send(body);
+  assert.equal(replay.status, 200);
+  assertPublicVehicle(replay.body.data.vehicle, 'idempotent replay');
+
+  const list = await api.get('/api/bookings/mine').set('Authorization', bearer(user));
+  assert.equal(list.status, 200);
+  assert.equal(list.body.data.length, 1);
+  assertPublicVehicle(list.body.data[0].vehicle, 'list');
+
+  const detail = await api.get(`/api/bookings/mine/${created.body.data._id}`).set('Authorization', bearer(user));
+  assert.equal(detail.status, 200);
+  assertPublicVehicle(detail.body.data.vehicle, 'detail');
+});

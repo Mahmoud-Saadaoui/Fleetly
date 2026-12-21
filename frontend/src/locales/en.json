@@ -387,7 +387,8 @@
       "userDeleted": "User deleted",
       "noUsers": "No users found",
       "cannotDeleteSelf": "Cannot delete your own account",
-      "cannotChangeOwnRole": "Cannot change your own role"
+      "cannotChangeOwnRole": "Cannot change your own role",
+      "ownAccount": "Your account"
     },
     "calendar": {
       "title": "Bookings calendar",

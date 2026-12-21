@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Vehicle = require('../models/vehicle');
 const Booking = require('../models/booking');
 const Branch = require('../models/branch');
+const { publicVehiclePopulate } = require('../utils/vehicleProjection');
 
 const TAX_RATE = Number(process.env.RENTAL_TAX_RATE) || 0.2;
 
@@ -54,7 +55,7 @@ const createBookingAtomic = async ({
   notes
 }) => {
   if (idempotencyKey) {
-    const existingQuery = Booking.findOne({ customer: customerId, idempotencyKey }).populate('vehicle');
+    const existingQuery = Booking.findOne({ customer: customerId, idempotencyKey }).populate(publicVehiclePopulate());
     const existing = await existingQuery;
     if (existing) return { booking: existing, created: false };
   }
@@ -151,12 +152,12 @@ const createBookingAtomic = async ({
       }], { session });
       booking = created[0];
     });
-    await booking.populate('vehicle');
+    await booking.populate(publicVehiclePopulate());
     return { booking, created: true };
   } catch (error) {
     if (error.code === 11000) {
       if (idempotencyKey) {
-        const existingQuery = Booking.findOne({ customer: customerId, idempotencyKey }).populate('vehicle');
+        const existingQuery = Booking.findOne({ customer: customerId, idempotencyKey }).populate(publicVehiclePopulate());
         const existing = await existingQuery;
         if (existing) return { booking: existing, created: false };
       }

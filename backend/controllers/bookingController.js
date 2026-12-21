@@ -6,6 +6,7 @@ const { successResponse, createdResponse, notFoundResponse, badRequestResponse, 
 const { parsePagination, getPaginationMeta } = require('../utils/pagination');
 const { canTransition } = require('../utils/bookingStateMachine');
 const { createBookingAtomic } = require('../services/bookingService');
+const { publicVehiclePopulate } = require('../utils/vehicleProjection');
 
 const TAX_RATE = Number(process.env.RENTAL_TAX_RATE) || 0.2;
 
@@ -114,7 +115,7 @@ const getMyBookings = asyncHandler(async (req, res) => {
 
   // Fetch paginated bookings + total in parallel
   const [bookings, total] = await Promise.all([
-    Booking.find(filter).populate('vehicle').populate('pickupBranch').populate('returnBranch').sort({ startAt: -1 }).skip(skip).limit(limit).lean(),
+    Booking.find(filter).populate(publicVehiclePopulate()).populate('pickupBranch').populate('returnBranch').sort({ startAt: -1 }).skip(skip).limit(limit).lean(),
     Booking.countDocuments(filter)
   ]);
 
@@ -122,7 +123,7 @@ const getMyBookings = asyncHandler(async (req, res) => {
 });
 
 const getMyBookingById = asyncHandler(async (req, res) => {
-  const booking = await Booking.findById(req.params.id).populate('vehicle').populate('pickupBranch').populate('returnBranch').lean();
+  const booking = await Booking.findById(req.params.id).populate(publicVehiclePopulate()).populate('pickupBranch').populate('returnBranch').lean();
   if (!booking) return notFoundResponse(res, 'Booking');
   if (String(booking.customer) !== String(req.userId)) {
     return forbiddenResponse(res, 'You can only view your own booking');

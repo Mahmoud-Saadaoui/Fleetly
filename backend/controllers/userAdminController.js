@@ -2,8 +2,10 @@ const mongoose = require('mongoose');
 const crypto = require('crypto');
 const User = require('../models/user');
 const Branch = require('../models/branch');
+const Booking = require('../models/booking');
 const bcrypt = require('bcryptjs');
 const { escapeRegex } = require('../utils/search');
+const { effectiveRole } = require('../middlewares/role');
 const { asyncHandler } = require('../middlewares/asyncHandler');
 const {
   successResponse,
@@ -15,6 +17,67 @@ const {
   paginatedResponse
 } = require('../utils/apiResponse');
 const { parsePagination, getPaginationMeta } = require('../utils/pagination');
+
+const USER_FIELDS = 'name email role branchIds isActive createdAt';
+
+/**
+ * Accounts an agency manager may see: clients with a booking picked up or
+ * returned at one of its branches, and non-admin accounts attached to one of
+ * its branches. Admins (including legacy `isAdmin: true` accounts) are never
+ * visible. Returns null for an admin (no restriction).
+ */
+const userScopeFor = async (actor = {}) => {
+  if (actor.role === 'admin') return null;
+  const branchIds = actor.branchIds || [];
+  const customerIds = branchIds.length === 0 ? [] : await Booking.distinct('customer', {
+    $or: [
+      { pickupBranch: { $in: branchIds } },
+      { returnBranch: { $in: branchIds } }
+    ]
+  });
+  return {
+    isAdmin: { $ne: true },
+    $or: [
+      { role: 'user', _id: { $in: customerIds } },
+      { role: { $ne: 'admin' }, branchIds: { $in: branchIds } }
+    ]
+  };
+};
+
+// Active administrators, legacy `isAdmin: true` accounts included. Accounts
+// created before `isActive` existed have no such field and count as active.
+const ACTIVE_ADMIN_FILTER = {
+  isActive: { $ne: false },
+  $or: [{ role: 'admin' }, { isAdmin: true }]
+};
+
+const isSelf = (req) => {
+  const actorId = req.currentUser?._id || req.userId;
+  return actorId !== undefined && String(actorId) === String(req.params.id);
+};
+
+const isActiveAdmin = (user) => effectiveRole(user) === 'admin' && user.isActive !== false;
+
+const otherActiveAdminExists = async (userId) =>
+  (await User.countDocuments({ ...ACTIVE_ADMIN_FILTER, _id: { $ne: userId } })) > 0;
+
+/**
+ * Saves a change that removes `user` from the active administrators, unless it
+ * would leave none. The count is checked again after the write: if two admins
+ * were demoted concurrently and none is left, the change is undone. Returns
+ * false when the change was refused or undone.
+ */
+const saveUnlessLastAdmin = async (user, previous) => {
+  if (!(await otherActiveAdminExists(user._id))) return false;
+  await user.save();
+  if (await User.countDocuments(ACTIVE_ADMIN_FILTER) === 0) {
+    await User.updateOne({ _id: user._id }, { $set: previous });
+    return false;
+  }
+  return true;
+};
+
+const LAST_ADMIN_MESSAGE = 'At least one active administrator must remain';
 
 /**
  * Paginated list of users with filters
@@ -38,15 +101,18 @@ const listUsers = asyncHandler(async (req, res) => {
     ];
   }
 
+  const scope = await userScopeFor(req.currentUser);
+  const query = scope ? { $and: [filter, scope] } : filter;
+
   const [users, total] = await Promise.all([
-    User.find(filter)
-      .select('name email role branchIds isActive createdAt')
+    User.find(query)
+      .select(USER_FIELDS)
       .populate('branchIds', 'name code')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean(),
-    User.countDocuments(filter)
+    User.countDocuments(query)
   ]);
 
   return paginatedResponse(res, users, getPaginationMeta(page, limit, total), 'Users retrieved successfully');
@@ -57,8 +123,12 @@ const listUsers = asyncHandler(async (req, res) => {
  * GET /api/admin/users/:id
  */
 const getUserById = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id)
-    .select('name email role branchIds isActive createdAt')
+  // Out-of-scope accounts answer 404, like unknown ids, so a manager cannot
+  // probe which accounts exist.
+  const scope = await userScopeFor(req.currentUser);
+  const query = scope ? { $and: [{ _id: req.params.id }, scope] } : { _id: req.params.id };
+  const user = await User.findOne(query)
+    .select(USER_FIELDS)
     .populate('branchIds', 'name code')
     .lean();
 
@@ -76,10 +146,16 @@ const getUserById = asyncHandler(async (req, res) => {
 const updateUser = asyncHandler(async (req, res) => {
   const { role, branchIds, isActive } = req.body;
 
+  if (isSelf(req) && (role !== undefined || isActive !== undefined)) {
+    return forbiddenResponse(res, 'You cannot change your own role or status');
+  }
+
   const user = await User.findById(req.params.id);
   if (!user) {
     return notFoundResponse(res, 'User');
   }
+  const previous = { role: user.role, isAdmin: user.isAdmin === true, isActive: user.isActive !== false };
+  const wasActiveAdmin = isActiveAdmin(user);
 
   const actor = req.currentUser || {};
   const actorRole = actor.isAdmin ? 'admin' : actor.role || 'user';
@@ -92,6 +168,8 @@ const updateUser = asyncHandler(async (req, res) => {
       return forbiddenResponse(res, 'Insufficient permissions');
     }
     user.role = role;
+    // The legacy flag would otherwise keep the account an admin whatever its role.
+    user.isAdmin = false;
   }
 
   if (branchIds !== undefined) {
@@ -114,7 +192,13 @@ const updateUser = asyncHandler(async (req, res) => {
 
   if (isActive !== undefined) user.isActive = isActive;
 
-  await user.save();
+  if (wasActiveAdmin && !isActiveAdmin(user)) {
+    if (!(await saveUnlessLastAdmin(user, previous))) {
+      return conflictResponse(res, LAST_ADMIN_MESSAGE);
+    }
+  } else {
+    await user.save();
+  }
 
   const updatedUser = await User.findById(user._id)
     .select('name email role branchIds isActive')
@@ -129,14 +213,26 @@ const updateUser = asyncHandler(async (req, res) => {
  * DELETE /api/admin/users/:id
  */
 const deleteUser = asyncHandler(async (req, res) => {
+  if (isSelf(req)) {
+    return forbiddenResponse(res, 'You cannot delete your own account');
+  }
+
   const user = await User.findById(req.params.id);
   if (!user) {
     return notFoundResponse(res, 'User');
   }
 
   // Soft delete: deactivate account
+  const wasActiveAdmin = isActiveAdmin(user);
+  const previous = { isActive: user.isActive !== false };
   user.isActive = false;
-  await user.save();
+  if (wasActiveAdmin) {
+    if (!(await saveUnlessLastAdmin(user, previous))) {
+      return conflictResponse(res, LAST_ADMIN_MESSAGE);
+    }
+  } else {
+    await user.save();
+  }
 
   return successResponse(res, null, 'User deleted successfully');
 });

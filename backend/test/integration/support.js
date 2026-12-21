@@ -50,6 +50,7 @@ const api = {
   get: (url) => request(app).get(url).set('X-Forwarded-For', nextIp()),
   post: (url) => request(app).post(url).set('X-Forwarded-For', nextIp()),
   patch: (url) => request(app).patch(url).set('X-Forwarded-For', nextIp()),
+  delete: (url) => request(app).delete(url).set('X-Forwarded-For', nextIp()),
 };
 
 let seq = 0;

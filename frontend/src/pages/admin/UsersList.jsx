@@ -55,8 +55,11 @@ const UsersList = () => {
     fetchUsers();
   }, [fetchUsers]);
 
+  // Auth payloads (/api/users/me, login, register) expose the account id as `id`.
+  const isSelf = (user) => Boolean(currentUser?.id) && String(user._id) === String(currentUser.id);
+
   const openEdit = (user) => {
-    if (currentUser && user._id === currentUser._id) {
+    if (isSelf(user)) {
       toast.error(t("admin.users.cannotChangeOwnRole"));
       return;
     }
@@ -79,7 +82,7 @@ const UsersList = () => {
   };
 
   const handleDelete = async (user) => {
-    if (currentUser && user._id === currentUser._id) {
+    if (isSelf(user)) {
       toast.error(t("admin.users.cannotDeleteSelf"));
       return;
     }
@@ -166,22 +169,26 @@ const UsersList = () => {
                     </span>
                   </td>
                   <td className="p-4">
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => openEdit(u)}
-                        disabled={saving}
-                        className="px-3 py-1 text-xs bg-dark border border-white/10 rounded hover:border-accent transition-colors"
-                      >
-                        {t("admin.actions.edit")}
-                      </button>
-                      <button
-                        onClick={() => handleDelete(u)}
-                        disabled={saving}
-                        className="px-3 py-1 text-xs bg-dark border border-red-500/40 text-red-400 rounded hover:border-red-500 transition-colors"
-                      >
-                        {t("admin.actions.delete")}
-                      </button>
-                    </div>
+                    {isSelf(u) ? (
+                      <span className="text-xs text-gray-400">{t("admin.users.ownAccount")}</span>
+                    ) : (
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => openEdit(u)}
+                          disabled={saving}
+                          className="px-3 py-1 text-xs bg-dark border border-white/10 rounded hover:border-accent transition-colors"
+                        >
+                          {t("admin.actions.edit")}
+                        </button>
+                        <button
+                          onClick={() => handleDelete(u)}
+                          disabled={saving}
+                          className="px-3 py-1 text-xs bg-dark border border-red-500/40 text-red-400 rounded hover:border-red-500 transition-colors"
+                        >
+                          {t("admin.actions.delete")}
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))
